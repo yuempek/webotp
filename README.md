@@ -1,4 +1,4 @@
 # webotp
 It is the pure js project to create otp key
 
-(https://yuempek.github.io/webotp/)[Generate OTP]
+[Generate OTP](https://yuempek.github.io/webotp/)
