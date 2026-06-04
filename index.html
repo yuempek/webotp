@@ -1,0 +1,188 @@
+<html>
+<head>
+    <title>TOTP Generator</title>
+</head>
+<body>
+    <input id="secret" placeholder="Base32 Secret Key" value="" /> 
+    <span id="countdown">--</span>
+    <div id="token" style="font-size: 24px; font-weight: bold; margin-top: 10px;">--</div>
+
+    <script>
+        let timeOffset = 0;
+        let isTimeSynced = false;
+
+        async function syncWithAtomicClock() {
+            try {
+                const startTime = Date.now();
+                
+                const rapidApiKey = "9420fda5e7mshf5d09f8e93def8bp110cc4jsn4c476ca087f7"; 
+                
+                const response = await fetch('https://world-time-api3.p.rapidapi.com/ip', {
+                    method: 'GET',
+                    headers: {
+						'Content-Type': 'application/json',
+                        'x-rapidapi-key': rapidApiKey,
+                        'x-rapidapi-host': 'world-time-api3.p.rapidapi.com'
+                    }
+                });
+
+                if (!response.ok) {
+                    throw new Error(`API Hatası: ${response.status}`);
+                }
+
+                const data = await response.json();
+                
+                // Gecikme payını hesaplama (Latency/2)
+                const latency = (Date.now() - startTime) / 2;
+                
+                const atomicTimeMs = (data.unixtime * 1000) + latency;
+                
+                // Yerel saat ile atomik saat arasındaki farkı hesapla
+                timeOffset = atomicTimeMs - Date.now();
+                isTimeSynced = true;
+                console.log(`RapidAPI ile senkronize edildi. Zaman farkı: ${timeOffset} ms`);
+            } catch (error) {
+                console.error("RapidAPI üzerinden saate erişilemedi, yerel cihaz saati kullanılıyor:", error);
+            }
+        }
+
+        function generateTOTP(secretKey, countdown={value:0}) {
+            const currentUnixTime = Math.floor((Date.now() + timeOffset) / 1000);
+            const timeStep = 30;
+            const tokenSize = 6;
+            
+            const adjustedUnixTime = Math.floor(currentUnixTime / timeStep);
+            
+            if (!secretKey) return "------";
+            
+            let decodedKey;
+            try {
+                decodedKey = base32Decode(secretKey);
+            } catch(e) {
+                return "GEÇERSİZ KEY";
+            }
+            
+            const hmac = hmacSHA1(decodedKey, intToBytes(adjustedUnixTime));
+            const offset = hmac[hmac.length - 1] & 0x0f;
+            
+            const binary = 
+                (hmac[offset + 0] & 0x7f) << 24 |
+                (hmac[offset + 1] & 0xff) << 16 |
+                (hmac[offset + 2] & 0xff) <<  8 |
+                (hmac[offset + 3] & 0xff);
+
+            const totp = binary % Math.pow(10, tokenSize);
+            
+            countdown.value = timeStep - (currentUnixTime - adjustedUnixTime*timeStep);
+            
+            return pad(totp, tokenSize);
+        }
+
+        function hmacSHA1(key, message) {
+            const blocksize = 64;
+            let opad = new Array(blocksize);
+            let ipad = new Array(blocksize);
+            
+            if (key.length > blocksize)
+                key = sha1(key);
+            
+            for (let i = 0; i < blocksize; i++) {
+                opad[i] = 0x5c ^ (key[i] | 0);
+                ipad[i] = 0x36 ^ (key[i] | 0);
+            }
+            
+            sha1_ipadmsg = sha1([...ipad, ...message]);
+            return sha1([...opad, ...sha1_ipadmsg]);
+        }
+
+        function pad(num, size) {
+            let s = num + "";
+            while (s.length < size) s = "0" + s;
+            return s;
+        }
+
+        function intToBytes(num, bytes=8) {
+            hword = Math.floor(num / (2**32)) & -1;
+            lword = num & 0xFFFFFFFF;
+            bytearr = (word) => {
+                const arr = new Array(4);
+                for (let i = 3; i >= 0; i--, word >>= 8) arr[i] = word & 0xff;
+                return arr;
+            }            
+            return [...bytearr(hword), ...bytearr(lword)].slice(8-bytes);
+        }
+
+        function base32Decode(encodedString) {
+            const base32Chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+            const cleanString = encodedString.replace(/=/g, "").replace(/\s/g, "");
+            if (cleanString.length === 0) return [];
+            
+            let bitString = "";
+            for (let i = 0; i < cleanString.length; i++) {
+                const char = cleanString.charAt(i).toUpperCase();
+                const charValue = base32Chars.indexOf(char);
+                if (charValue !== -1) {
+                    bitString += ("00000" + charValue.toString(2)).slice(-5);
+                } else {
+                    throw new Error("Invalid Base32 character");
+                }
+            }
+            const bytes = [];
+            for (let i = 0; i < bitString.length; i += 8) {
+                if (i + 8 <= bitString.length) bytes.push(parseInt(bitString.substr(i, 8), 2));
+            }
+            return bytes;
+        }
+        
+        function sha1(data) {
+            rotl32 = (x, n) => { return (x << n) | (x >>> (32 - n)); }
+            let h0 = 0x67452301, h1 = 0xefcdab89, h2 = 0x98badcfe, h3 = 0x10325476, h4 = 0xc3d2e1f0;
+            let msg_len = data.length;
+            data.push(0x80);
+            while (data.length % 64 !== 56) data.push(0x00);
+            const bitLength = BigInt(msg_len) * BigInt(8);
+            for (let i = 56; i >= 0; i -= 8) data.push(Number((bitLength >> BigInt(i)) & BigInt(0xFF)));
+            msg_len = data.length;
+
+            for (let i = 0; i < msg_len; i += 64) {
+                const words = [];
+                for (let j = 0; j < 64; j += 4) {
+                    words.push((data[i + j] << 24) | (data[i + j + 1] << 16) | (data[i + j + 2] << 8) | (data[i + j + 3]));
+                }
+                for (let j = 16; j < 80; j++) words[j] = rotl32((words[j - 3] ^ words[j - 8] ^ words[j - 14] ^ words[j - 16]), 1);
+                let a = h0, b = h1, c = h2, d = h3, e = h4;
+                for (let j = 0; j < 80; j++) {
+                    let f, k;
+                    if (0 <= j && j <= 19) { f = (b & c) | ((~b) & d); k = 0x5a827999; }
+                    else if (20 <= j && j <= 39) { f = b ^ c ^ d; k = 0x6ed9eba1; }
+                    else if (40 <= j && j <= 59) { f = (b & c) | (b & d) | (c & d); k = 0x8f1bbcdc; }
+                    else { f = b ^ c ^ d; k = 0xca62c1d6; }
+                    const temp = (rotl32(a, 5) + f + e + k + words[j]) & 0xffffffff;
+                    e = d; d = c; c = rotl32(b, 30); b = a; a = temp;
+                }
+                h0 = (h0 + a) & 0xffffffff; h1 = (h1 + b) & 0xffffffff; h2 = (h2 + c) & 0xffffffff; h3 = (h3 + d) & 0xffffffff; h4 = (h4 + e) & 0xffffffff;
+            }
+            return [...intToBytes(h0, 4), ...intToBytes(h1, 4), ...intToBytes(h2, 4), ...intToBytes(h3, 4), ...intToBytes(h4, 4)];
+        }
+
+        var lastOTP = "";
+        const countdownholder = {value:0};
+
+        syncWithAtomicClock().then(() => {
+            setInterval(() => {
+                const secret = document.getElementById("secret");
+                const div = document.getElementById("token");
+                const countdown = document.getElementById("countdown");
+                
+                let OTP = generateTOTP(secret.value, countdownholder);
+                countdown.innerHTML = countdownholder.value;
+                
+                if (lastOTP === OTP) return;
+                lastOTP = OTP;
+                div.innerHTML = OTP;
+            }, 1000);
+        });
+        
+    </script>
+</body>
+</html>
